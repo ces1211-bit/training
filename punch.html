@@ -32,7 +32,9 @@
     <h1 id="hTitle"></h1>
     <div class="sub" id="hSub"></div>
     <div class="vbox"><video id="cam" autoplay playsinline muted></video><img id="shot" hidden alt=""></div>
+    <div class="sub" id="camInfo"></div>
     <div class="sub" id="gpsInfo">定位將於拍照時取得</div>
+    <button class="btn alt" id="btnCam" hidden>🔄 重新開啟鏡頭</button>
     <button class="btn" id="btnShot" disabled>📷 拍照</button>
     <button class="btn" id="btnSubmit" hidden>✅ 送出打卡</button>
     <button class="btn alt" id="btnRetake" hidden>重拍</button>
@@ -93,18 +95,49 @@ function distLine(p) {
 }
 function stopCam() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
 
+var camTry = 0;
+function camReady() {
+  $('btnShot').disabled = false;
+  $('btnCam').hidden = true;
+  $('camInfo').textContent = '';
+}
 async function startCam() {
+  var my = ++camTry, v = $('cam');
+  stopCam();
+  say('');
+  $('btnShot').disabled = true;
+  $('btnCam').hidden = true;
+  $('camInfo').textContent = '正在開啟鏡頭…';
+  setTimeout(function () {
+    if (my !== camTry || !$('btnShot').disabled) return;
+    $('camInfo').textContent = '鏡頭尚未啟動。若剛剛才允許權限，請按下方「重新開啟鏡頭」。';
+    $('btnCam').hidden = false;
+  }, 6000);
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false
-    });
-    $('cam').srcObject = stream;
-    await $('cam').play();
-    $('btnShot').disabled = false;
+    var s;
+    try {
+      s = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false
+      });
+    } catch (e1) {
+      if (e1 && e1.name === 'NotAllowedError') throw e1;
+      s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });   // 退回最簡設定
+    }
+    if (my !== camTry) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+    stream = s;
+    v.muted = true;
+    v.setAttribute('playsinline', '');
+    v.onloadeddata = camReady;
+    v.onplaying = camReady;
+    v.srcObject = s;
+    var pr = v.play();
+    if (pr && pr.catch) pr.catch(function () {});
   } catch (e) {
+    $('camInfo').textContent = '';
+    $('btnCam').hidden = false;
     say(e && e.name === 'NotAllowedError'
-      ? '您拒絕了鏡頭權限，無法打卡。請允許 Telegram 使用相機後重新開啟。'
-      : '無法開啟鏡頭，請確認手機已允許 Telegram 使用相機。');
+      ? '鏡頭權限被拒絕。請到手機設定 → 應用程式 → Telegram → 權限，允許相機，再按「重新開啟鏡頭」。'
+      : '無法開啟鏡頭（' + (e && e.name ? e.name : '未知錯誤') + '）。請確認已允許 Telegram 使用相機，再按「重新開啟鏡頭」。');
   }
 }
 
@@ -198,6 +231,7 @@ async function init() {
     $('btnShot').addEventListener('click', shoot);
     $('btnRetake').addEventListener('click', retake);
     $('btnSubmit').addEventListener('click', submit);
+    $('btnCam').addEventListener('click', startCam);
     startCam();
     getPos().then(function (p) {
       var d = distLine(p);
