@@ -14,6 +14,7 @@
   .sub { color: #64748b; font-size: .85rem; margin-top: 6px; white-space: pre-line; }
   .btn { display: block; width: 100%; padding: 13px; border: 0; border-radius: 10px; background: #2563eb; color: #fff; font-size: 1.05rem; font-weight: 600; margin-top: 12px; }
   .btn.alt { background: #e2e8f0; color: #334155; }
+  .btn.warn { background: #f59e0b; color: #fff; }
   .btn:disabled { opacity: .5; }
   .msg { padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-size: .92rem; white-space: pre-line; }
   .err { background: #fee2e2; color: #b91c1c; }
@@ -35,9 +36,11 @@
     <div class="sub" id="camInfo"></div>
     <div class="sub" id="gpsInfo">定位將於拍照時取得</div>
     <button class="btn alt" id="btnCam" hidden>🔄 重新開啟鏡頭</button>
+    <button class="btn warn" id="btnNative" hidden>📱 鏡頭無法使用？改用手機相機拍照</button>
     <button class="btn" id="btnShot" disabled>📷 拍照</button>
     <button class="btn" id="btnSubmit" hidden>✅ 送出打卡</button>
     <button class="btn alt" id="btnRetake" hidden>重拍</button>
+    <input type="file" id="fileIn" accept="image/*" capture="user" hidden>
   </div>
 
   <div class="card" id="s-done" hidden>
@@ -53,9 +56,13 @@ var GAS_URL = 'https://script.google.com/macros/s/AKfycbwA482cqxXjEucxwQPLEXzHZS
 var tg = window.Telegram && window.Telegram.WebApp;
 var initData = tg ? tg.initData : '';
 var info = null, stream = null, offset = 0, pos = null, photo = '', busy = false;
+var via = 'cam';                 // cam＝網頁鏡頭；native＝手機相機（備援）
+var camTry = 0, camBusy = false, camOk = false, posAsked = false;
+var NATIVE_MAX_AGE_MS = 180000;  // 備援拍照：照片拍攝時間須在 3 分鐘內
 
 function $(id) { return document.getElementById(id); }
 function p2(n) { return ('0' + n).slice(-2); }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function say(t, cls) {
   $('msg').innerHTML = t ? '<div class="msg ' + (cls || 'err') + '"></div>' : '';
   if (t) $('msg').firstChild.textContent = t;
@@ -93,62 +100,137 @@ function distLine(p) {
   var d = Math.round(dist(p.lat, p.lng, info.siteLat, info.siteLng));
   return '距案場 ' + d + ' 公尺（容許 ' + info.radius + ' 公尺）';
 }
-function stopCam() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
 
-var camTry = 0;
+/* ---------- 鏡頭 ---------- */
+function stopCam() {
+  if (stream) { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); stream = null; }
+  var v = $('cam');
+  try { v.pause(); } catch (e) {}
+  v.srcObject = null;
+}
+
+// 依序嘗試：高解析前鏡頭 → 一般前鏡頭 → 任意鏡頭
+var CAM_TRIES = [
+  { video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false },
+  { video: { facingMode: 'user' }, audio: false },
+  { video: true, audio: false }
+];
+
+function camErrText(e) {
+  var n = e && e.name ? e.name : '';
+  var t;
+  if (n === 'NotAllowedError' || n === 'SecurityError' || n === 'PermissionDeniedError') {
+    t = '鏡頭權限被拒絕。\niPhone：設定 → Telegram → 開啟「相機」\nAndroid：設定 → 應用程式 → Telegram → 權限 → 相機 → 允許\n設定後按「重新開啟鏡頭」。';
+  } else if (n === 'NotReadableError' || n === 'AbortError' || n === 'TrackStartError') {
+    t = '鏡頭被其他程式佔用或尚未釋放。請關閉其他使用相機的程式（如 LINE、相機），再按「重新開啟鏡頭」。';
+  } else if (n === 'NotFoundError' || n === 'OverconstrainedError' || n === 'DevicesNotFoundError') {
+    t = '找不到可用的鏡頭。';
+  } else if (n === 'NoApi') {
+    t = '此環境不支援網頁鏡頭。';
+  } else if (n === 'NoFrame') {
+    t = '鏡頭已啟動但沒有影像。';
+  } else {
+    t = '無法開啟鏡頭。';
+  }
+  return t + '\n（錯誤代碼：' + (n || '未知') + '）\n若仍無法使用，請按下方「改用手機相機拍照」。';
+}
+
+function showCamFail() {
+  $('btnCam').hidden = false;
+  $('btnNative').hidden = false;
+}
+
 function camReady() {
+  camOk = true;
   $('btnShot').disabled = false;
   $('btnCam').hidden = true;
+  $('btnNative').hidden = true;
   $('camInfo').textContent = '';
+  say('');
+  if (!posAsked) {       // 鏡頭就緒後才要定位，避免兩個權限視窗互相干擾
+    posAsked = true;
+    getPos().then(function (p) {
+      var d = distLine(p);
+      $('gpsInfo').textContent = '目前定位誤差約 ' + Math.round(p.acc) + ' 公尺' + (d ? '　' + d : '');
+    }).catch(function () {});
+  }
 }
+
+// 等待真的有影像（不只依賴事件）
+async function waitVideo(my) {
+  var v = $('cam');
+  for (var k = 0; k < 17; k++) {
+    if (my !== camTry) return false;
+    if (v.videoWidth > 0 && v.readyState >= 2) return true;
+    if (v.paused) { try { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {} }
+    await sleep(300);
+  }
+  return false;
+}
+
 async function startCam() {
-  var my = ++camTry, v = $('cam');
+  var my = ++camTry;
+  camBusy = true; camOk = false;
   stopCam();
   say('');
   $('btnShot').disabled = true;
   $('btnCam').hidden = true;
+  $('btnNative').hidden = true;
   $('camInfo').textContent = '正在開啟鏡頭…';
+
+  // 8 秒仍未就緒：先把備援選項露出來
   setTimeout(function () {
-    if (my !== camTry || !$('btnShot').disabled) return;
-    $('camInfo').textContent = '鏡頭尚未啟動。若剛剛才允許權限，請按下方「重新開啟鏡頭」。';
-    $('btnCam').hidden = false;
-  }, 6000);
-  try {
-    var s;
-    try {
-      s = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false
-      });
-    } catch (e1) {
-      if (e1 && e1.name === 'NotAllowedError') throw e1;
-      s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });   // 退回最簡設定
-    }
-    if (my !== camTry) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
-    stream = s;
-    v.muted = true;
-    v.setAttribute('playsinline', '');
-    v.onloadeddata = camReady;
-    v.onplaying = camReady;
-    v.srcObject = s;
-    var pr = v.play();
-    if (pr && pr.catch) pr.catch(function () {});
-  } catch (e) {
+    if (my !== camTry || camOk) return;
+    $('camInfo').textContent = '鏡頭尚未啟動，仍在嘗試中…（可改用下方備援按鈕）';
+    showCamFail();
+  }, 8000);
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    camBusy = false;
     $('camInfo').textContent = '';
-    $('btnCam').hidden = false;
-    say(e && e.name === 'NotAllowedError'
-      ? '鏡頭權限被拒絕。請到手機設定 → 應用程式 → Telegram → 權限，允許相機，再按「重新開啟鏡頭」。'
-      : '無法開啟鏡頭（' + (e && e.name ? e.name : '未知錯誤') + '）。請確認已允許 Telegram 使用相機，再按「重新開啟鏡頭」。');
+    say(camErrText({ name: 'NoApi' }));
+    showCamFail();
+    return;
   }
+
+  var lastErr = null;
+  for (var i = 0; i < CAM_TRIES.length && my === camTry; i++) {
+    try {
+      var s = await navigator.mediaDevices.getUserMedia(CAM_TRIES[i]);
+      if (my !== camTry) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+      stream = s;
+      var v = $('cam');
+      v.muted = true;
+      v.setAttribute('playsinline', '');
+      v.srcObject = s;
+      try { await v.play(); } catch (pe) {}
+      var ok = await waitVideo(my);
+      if (my !== camTry) return;
+      if (ok) { camBusy = false; camReady(); return; }
+      stopCam();                       // 有串流但沒影像：釋放後以較簡單的條件重試
+      lastErr = { name: 'NoFrame' };
+      await sleep(600);
+    } catch (e) {
+      lastErr = e;
+      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') && i >= 1) break;   // 權限被拒，多試一次後就停
+      $('camInfo').textContent = '鏡頭開啟中…（第 ' + (i + 2) + ' 次嘗試）';
+      await sleep(900);                // 等前一次使用的鏡頭完全釋放
+    }
+  }
+  if (my !== camTry) return;
+  camBusy = false;
+  $('camInfo').textContent = '';
+  say(camErrText(lastErr));
+  showCamFail();
 }
 
-/* 合成：自拍 + 浮水印（案場、地址、姓名、上下班、時間、座標、距離） */
-function compose(p) {
-  var v = $('cam'), vw = v.videoWidth, vh = v.videoHeight;
+/* ---------- 合成：照片 + 浮水印（案場、地址、姓名、上下班、時間、座標、距離） ---------- */
+function composeFrom(src, vw, vh, p, tag) {
   if (!vw || !vh) return '';
   var k = Math.min(1, 960 / Math.max(vw, vh)), W = Math.round(vw * k), H = Math.round(vh * k);
   var c = $('cv'); c.width = W; c.height = H;
   var g = c.getContext('2d');
-  g.drawImage(v, 0, 0, W, H);
+  g.drawImage(src, 0, 0, W, H);
   var fs = Math.max(14, Math.round(W / 30)), lh = Math.round(fs * 1.45);
   var lines = [
     '【' + info.typeText + '】' + info.name,
@@ -156,7 +238,8 @@ function compose(p) {
     info.address,
     twText(nowMs()),
     'GPS ' + p.lat.toFixed(6) + ', ' + p.lng.toFixed(6) + '（誤差約 ' + Math.round(p.acc) + ' 公尺）',
-    distLine(p)
+    distLine(p),
+    tag ? '拍攝方式：' + tag : ''
   ].filter(Boolean);
   var bh = lh * lines.length + Math.round(fs * 0.8), pad = Math.round(fs * 0.6);
   g.fillStyle = 'rgba(0,0,0,.62)'; g.fillRect(0, H - bh, W, bh);
@@ -168,6 +251,15 @@ function compose(p) {
   return c.toDataURL('image/jpeg', 0.75);
 }
 
+function showShot() {
+  $('shot').src = photo;
+  $('cam').hidden = true; $('shot').hidden = false;
+  $('btnShot').hidden = true; $('btnCam').hidden = true; $('btnNative').hidden = true;
+  $('btnSubmit').hidden = false; $('btnRetake').hidden = false;
+  $('btnSubmit').disabled = false; $('btnRetake').disabled = false;
+}
+
+/* ---------- 網頁鏡頭拍照 ---------- */
 async function shoot() {
   if (busy) return;
   busy = true; say('');
@@ -179,21 +271,73 @@ async function shoot() {
   }
   var d = distLine(pos);
   $('gpsInfo').textContent = '定位完成（誤差約 ' + Math.round(pos.acc) + ' 公尺）' + (d ? '　' + d : '');
-  photo = compose(pos);
+  var v = $('cam');
+  photo = composeFrom(v, v.videoWidth, v.videoHeight, pos, '');
   if (!photo) { say('拍照失敗，請重試'); $('btnShot').disabled = false; busy = false; return; }
-  $('shot').src = photo;
-  $('cam').hidden = true; $('shot').hidden = false;
-  $('btnShot').hidden = true; $('btnSubmit').hidden = false; $('btnRetake').hidden = false;
-  $('btnSubmit').disabled = false;
+  via = 'cam';
+  showShot();
+  busy = false;
+}
+
+/* ---------- 備援：開啟手機原生相機拍照 ---------- */
+function openNative() {
+  var f = $('fileIn');
+  f.value = '';
+  f.click();
+}
+function loadImg(file) {
+  return new Promise(function (resolve, reject) {
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('無法讀取照片')); };
+    img.src = url;
+  });
+}
+async function onNativeFile() {
+  var f = this.files && this.files[0];
+  if (!f || busy) return;
+  busy = true; say('');
+  if (!/^image\//.test(f.type || 'image/jpeg')) { say('請拍攝照片（不接受其他檔案）'); busy = false; return; }
+  var age = Date.now() - (f.lastModified || 0);
+  if (f.lastModified && (age > NATIVE_MAX_AGE_MS || age < -60000)) {
+    say('這張照片不是剛剛拍攝的（需為 3 分鐘內拍攝）。請現場重新拍照，勿選用相簿照片。');
+    busy = false; return;
+  }
+  $('gpsInfo').textContent = '正在取得定位…';
+  try { pos = await getPos(); }
+  catch (e) {
+    $('gpsInfo').textContent = '';
+    say('無法取得定位：' + e.message + '\n請開啟手機定位，並允許 Telegram 使用位置，再重新拍照。');
+    busy = false; return;
+  }
+  var img;
+  try { img = await loadImg(f); }
+  catch (e) { say('無法讀取照片，請重新拍照'); busy = false; return; }
+  var d = distLine(pos);
+  $('gpsInfo').textContent = '定位完成（誤差約 ' + Math.round(pos.acc) + ' 公尺）' + (d ? '　' + d : '');
+  photo = composeFrom(img, img.naturalWidth || img.width, img.naturalHeight || img.height, pos, '手機相機');
+  if (!photo) { say('照片處理失敗，請重新拍照'); busy = false; return; }
+  via = 'native';
+  stopCam();
+  showShot();
   busy = false;
 }
 
 function retake() {
   photo = '';
+  say('');
+  if (via === 'native') { openNative(); return; }         // 備援模式：直接再開手機相機
   $('shot').hidden = true; $('cam').hidden = false;
   $('btnShot').hidden = false; $('btnShot').disabled = false;
   $('btnSubmit').hidden = true; $('btnRetake').hidden = true;
-  say('');
+  var live = stream && stream.getVideoTracks().some(function (t) { return t.readyState === 'live'; });
+  if (live) {
+    var pr = $('cam').play();
+    if (pr && pr.catch) pr.catch(function () {});
+  } else {
+    $('btnShot').disabled = true;
+    startCam();
+  }
 }
 
 async function submit() {
@@ -201,7 +345,7 @@ async function submit() {
   busy = true; say('');
   $('btnSubmit').disabled = true; $('btnRetake').disabled = true;
   try {
-    var r = await api({ op: 'submit', photo: photo, lat: pos.lat, lng: pos.lng });
+    var r = await api({ op: 'submit', photo: photo, lat: pos.lat, lng: pos.lng, via: via });
     if (!r.success) { say(r.message); $('btnSubmit').disabled = false; $('btnRetake').disabled = false; busy = false; return; }
     stopCam();
     $('s-main').hidden = true; $('s-done').hidden = false;
@@ -213,6 +357,18 @@ async function submit() {
   }
   busy = false;
 }
+
+/* ---------- 頁面離開／回來：釋放與重開鏡頭 ---------- */
+window.addEventListener('pagehide', stopCam);
+document.addEventListener('visibilitychange', function () {
+  if (!info || $('s-main').hidden) return;
+  if (document.hidden) {
+    if (!photo && camOk) { stopCam(); camOk = false; }
+  } else if (!photo && !camOk && !stream && !camBusy && via === 'cam') {
+    $('btnShot').disabled = true;
+    startCam();
+  }
+});
 
 async function init() {
   if (tg) {
@@ -232,11 +388,9 @@ async function init() {
     $('btnRetake').addEventListener('click', retake);
     $('btnSubmit').addEventListener('click', submit);
     $('btnCam').addEventListener('click', startCam);
+    $('btnNative').addEventListener('click', openNative);
+    $('fileIn').addEventListener('change', onNativeFile);
     startCam();
-    getPos().then(function (p) {
-      var d = distLine(p);
-      $('gpsInfo').textContent = '目前定位誤差約 ' + Math.round(p.acc) + ' 公尺' + (d ? '　' + d : '');
-    }).catch(function () {});
   } catch (e) {
     say('連線失敗，請稍後再試：' + e.message);
   }
