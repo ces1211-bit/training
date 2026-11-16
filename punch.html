@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>保全打卡</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f4f6f9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif; color: #1e293b; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 14px; }
+  .card { background: #fff; border-radius: 12px; padding: 14px; box-shadow: 0 2px 8px rgba(0,0,0,.08); margin-bottom: 12px; }
+  h1 { font-size: 1.15rem; margin: 0 0 4px; }
+  .sub { color: #64748b; font-size: .85rem; margin-top: 6px; white-space: pre-line; }
+  .btn { display: block; width: 100%; padding: 13px; border: 0; border-radius: 10px; background: #2563eb; color: #fff; font-size: 1.05rem; font-weight: 600; margin-top: 12px; }
+  .btn.alt { background: #e2e8f0; color: #334155; }
+  .btn:disabled { opacity: .5; }
+  .msg { padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-size: .92rem; white-space: pre-line; }
+  .err { background: #fee2e2; color: #b91c1c; }
+  .warn { background: #fef3c7; color: #92400e; }
+  .vbox { background: #000; border-radius: 10px; overflow: hidden; margin-top: 10px; }
+  video#cam { width: 100%; display: block; max-height: 62vh; object-fit: cover; transform: scaleX(-1); background: #000; }
+  img#shot { width: 100%; display: block; max-height: 62vh; object-fit: contain; background: #000; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="msg"></div>
+
+  <div class="card" id="s-main" hidden>
+    <h1 id="hTitle"></h1>
+    <div class="sub" id="hSub"></div>
+    <div class="vbox"><video id="cam" autoplay playsinline muted></video><img id="shot" hidden alt=""></div>
+    <div class="sub" id="gpsInfo">定位將於拍照時取得</div>
+    <button class="btn" id="btnShot" disabled>📷 拍照</button>
+    <button class="btn" id="btnSubmit" hidden>✅ 送出打卡</button>
+    <button class="btn alt" id="btnRetake" hidden>重拍</button>
+  </div>
+
+  <div class="card" id="s-done" hidden>
+    <h1>✅ 打卡完成</h1>
+    <div class="sub" id="dMsg"></div>
+  </div>
+</div>
+<canvas id="cv" hidden></canvas>
+
+<script>
+var GAS_URL = 'https://script.google.com/macros/s/AKfycbwA482cqxXjEucxwQPLEXzHZSndPRniupGw4vceA7SRstJ3dNIxbZwpckkxcZ8YLRW0/exec';
+
+var tg = window.Telegram && window.Telegram.WebApp;
+var initData = tg ? tg.initData : '';
+var info = null, stream = null, offset = 0, pos = null, photo = '', busy = false;
+
+function $(id) { return document.getElementById(id); }
+function p2(n) { return ('0' + n).slice(-2); }
+function say(t, cls) {
+  $('msg').innerHTML = t ? '<div class="msg ' + (cls || 'err') + '"></div>' : '';
+  if (t) $('msg').firstChild.textContent = t;
+}
+function nowMs() { return Date.now() + offset; }                       // 以伺服器時間校正，避免手機時間被改
+function twText(ms) {                                                  // 台灣時間 UTC+8
+  var d = new Date(ms + 8 * 3600000);
+  return d.getUTCFullYear() + '-' + p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate()) + ' ' +
+    p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds());
+}
+function dist(a, b, c, d) {
+  var R = 6371000, rad = Math.PI / 180, dLat = (c - a) * rad, dLng = (d - b) * rad;
+  var x = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(a * rad) * Math.cos(c * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+}
+async function api(obj) {
+  obj.initData = initData;
+  var r = await fetch(GAS_URL + '?a=punch', {
+    method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj)
+  });
+  return r.json();
+}
+function getPos() {
+  return new Promise(function (resolve, reject) {
+    if (!navigator.geolocation) { reject(new Error('此裝置不支援定位')); return; }
+    navigator.geolocation.getCurrentPosition(
+      function (p) { resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy || 0 }); },
+      function (e) { reject(new Error(e.message || '定位失敗')); },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  });
+}
+function distLine(p) {
+  if (info.siteLat === '' || info.siteLng === '') return '';
+  var d = Math.round(dist(p.lat, p.lng, info.siteLat, info.siteLng));
+  return '距案場 ' + d + ' 公尺（容許 ' + info.radius + ' 公尺）';
+}
+function stopCam() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+
+async function startCam() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false
+    });
+    $('cam').srcObject = stream;
+    await $('cam').play();
+    $('btnShot').disabled = false;
+  } catch (e) {
+    say(e && e.name === 'NotAllowedError'
+      ? '您拒絕了鏡頭權限，無法打卡。請允許 Telegram 使用相機後重新開啟。'
+      : '無法開啟鏡頭，請確認手機已允許 Telegram 使用相機。');
+  }
+}
+
+/* 合成：自拍 + 浮水印（案場、地址、姓名、上下班、時間、座標、距離） */
+function compose(p) {
+  var v = $('cam'), vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw || !vh) return '';
+  var k = Math.min(1, 960 / Math.max(vw, vh)), W = Math.round(vw * k), H = Math.round(vh * k);
+  var c = $('cv'); c.width = W; c.height = H;
+  var g = c.getContext('2d');
+  g.drawImage(v, 0, 0, W, H);
+  var fs = Math.max(14, Math.round(W / 30)), lh = Math.round(fs * 1.45);
+  var lines = [
+    '【' + info.typeText + '】' + info.name,
+    info.siteName,
+    info.address,
+    twText(nowMs()),
+    'GPS ' + p.lat.toFixed(6) + ', ' + p.lng.toFixed(6) + '（誤差約 ' + Math.round(p.acc) + ' 公尺）',
+    distLine(p)
+  ].filter(Boolean);
+  var bh = lh * lines.length + Math.round(fs * 0.8), pad = Math.round(fs * 0.6);
+  g.fillStyle = 'rgba(0,0,0,.62)'; g.fillRect(0, H - bh, W, bh);
+  g.fillStyle = '#fff'; g.textBaseline = 'middle';
+  lines.forEach(function (t, i) {
+    g.font = (i === 0 ? 'bold ' : '') + fs + 'px sans-serif';
+    g.fillText(t, pad, H - bh + Math.round(fs * 0.4) + lh * i + lh / 2, W - pad * 2);
+  });
+  return c.toDataURL('image/jpeg', 0.75);
+}
+
+async function shoot() {
+  if (busy) return;
+  busy = true; say('');
+  $('btnShot').disabled = true;
+  try { pos = await getPos(); }
+  catch (e) {
+    say('無法取得定位：' + e.message + '\n請開啟手機定位，並允許 Telegram 使用位置。');
+    $('btnShot').disabled = false; busy = false; return;
+  }
+  var d = distLine(pos);
+  $('gpsInfo').textContent = '定位完成（誤差約 ' + Math.round(pos.acc) + ' 公尺）' + (d ? '　' + d : '');
+  photo = compose(pos);
+  if (!photo) { say('拍照失敗，請重試'); $('btnShot').disabled = false; busy = false; return; }
+  $('shot').src = photo;
+  $('cam').hidden = true; $('shot').hidden = false;
+  $('btnShot').hidden = true; $('btnSubmit').hidden = false; $('btnRetake').hidden = false;
+  $('btnSubmit').disabled = false;
+  busy = false;
+}
+
+function retake() {
+  photo = '';
+  $('shot').hidden = true; $('cam').hidden = false;
+  $('btnShot').hidden = false; $('btnShot').disabled = false;
+  $('btnSubmit').hidden = true; $('btnRetake').hidden = true;
+  say('');
+}
+
+async function submit() {
+  if (busy || !photo || !pos) return;
+  busy = true; say('');
+  $('btnSubmit').disabled = true; $('btnRetake').disabled = true;
+  try {
+    var r = await api({ op: 'submit', photo: photo, lat: pos.lat, lng: pos.lng });
+    if (!r.success) { say(r.message); $('btnSubmit').disabled = false; $('btnRetake').disabled = false; busy = false; return; }
+    stopCam();
+    $('s-main').hidden = true; $('s-done').hidden = false;
+    $('dMsg').textContent = r.message + '\n照片與結果已發送到案場群組。';
+    setTimeout(function () { if (tg) tg.close(); }, 2500);
+  } catch (e) {
+    say('送出失敗，請確認網路後再按一次：' + e.message);
+    $('btnSubmit').disabled = false; $('btnRetake').disabled = false;
+  }
+  busy = false;
+}
+
+async function init() {
+  if (tg) {
+    tg.ready(); tg.expand();
+    try { if (tg.disableVerticalSwipes) tg.disableVerticalSwipes(); } catch (e) {}
+  }
+  if (!initData) { say('請從 Telegram 案場群組的「上班打卡／下班打卡」按鈕開啟本頁。'); return; }
+  try {
+    var r = await api({ op: 'info' });
+    if (!r.success) { say(r.message); return; }
+    info = r.data;
+    offset = info.nowMs - Date.now();
+    $('hTitle').textContent = info.typeText + '　' + info.name;
+    $('hSub').textContent = info.siteName + (info.address ? '\n' + info.address : '') + (info.note ? '\n⚠ ' + info.note : '');
+    $('s-main').hidden = false;
+    $('btnShot').addEventListener('click', shoot);
+    $('btnRetake').addEventListener('click', retake);
+    $('btnSubmit').addEventListener('click', submit);
+    startCam();
+    getPos().then(function (p) {
+      var d = distLine(p);
+      $('gpsInfo').textContent = '目前定位誤差約 ' + Math.round(p.acc) + ' 公尺' + (d ? '　' + d : '');
+    }).catch(function () {});
+  } catch (e) {
+    say('連線失敗，請稍後再試：' + e.message);
+  }
+}
+init();
+</script>
+</body>
+</html>
