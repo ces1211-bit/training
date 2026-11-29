@@ -11,7 +11,7 @@
   .card { background: #fff; border-radius: 12px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,.08); margin-bottom: 12px; }
   h1 { font-size: 1.15rem; margin: 0 0 4px; }
   .sub { color: #64748b; font-size: .85rem; }
-  .btn { display: block; width: 100%; padding: 12px; border: 0; border-radius: 10px; background: #2563eb; color: #fff; font-size: 1rem; font-weight: 600; margin-top: 12px; }
+  .btn { display: block; width: 100%; padding: 16px; border: 0; border-radius: 12px; background: #2563eb; color: #fff; font-size: 1.25rem; font-weight: 700; margin-top: 14px; }
   .btn.alt { background: #e2e8f0; color: #334155; }
   .btn:disabled { opacity: .5; }
   .msg { padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-size: .9rem; white-space: pre-line; }
@@ -77,8 +77,10 @@
 
 <script>
 var GAS_URL = 'https://script.google.com/macros/s/AKfycbwA482cqxXjEucxwQPLEXzHZSndPRniupGw4vceA7SRstJ3dNIxbZwpckkxcZ8YLRW0/exec';
+var TENANT = new URLSearchParams(location.search).get('c') || 'HD';
 
-var token = new URLSearchParams(location.search).get('t') || '';
+var QS = new URLSearchParams(location.search);
+var token = QS.get('t') || QS.get('k') || '';   // t＝Telegram 永久連結；k＝LINE 短效連結（3 小時）
 var info = null, stream = null, watched = 0, lastT = null, lastGood = 0, endedOnce = false, finishing = false;
 var strokes = 0, endPhoto = '';
 var started = false, starting = false;
@@ -95,11 +97,11 @@ function nowText() {
 }
 
 async function apiGet(op) {
-  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=train&op=' + op + '&t=' + encodeURIComponent(token));
+  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=train&c=' + encodeURIComponent(TENANT) + '&op=' + op + '&t=' + encodeURIComponent(token));
   return r.json();
 }
 async function apiPost(obj) {
-  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=train', {
+  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=train&c=' + encodeURIComponent(TENANT), {
     method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj)
   });
   return r.json();
@@ -183,6 +185,7 @@ $('btnAgree').addEventListener('click', async function () {
   } catch (e) {
     b.disabled = false;
     if (e && e.name === 'NotAllowedError') say('您拒絕了鏡頭權限，無法觀看。請允許鏡頭後再試一次。');
+    else if (/Line\//i.test(navigator.userAgent)) say('LINE 內建瀏覽器無法開啟鏡頭。\n請點畫面上的選單（⋯ 或分享圖示），選「用瀏覽器開啟」，改用 Safari / Chrome 觀看。');
     else say('此瀏覽器無法啟動鏡頭。\n請點右上角選單，改用 Safari / Chrome 開啟本頁。');
     return;
   }
