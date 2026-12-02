@@ -468,17 +468,23 @@ async function init() {
 
   var lid = '', key = 'liffId_' + TENANT;
   try { lid = sessionStorage.getItem(key) || ''; } catch (e) {}
-  try {
-    if (!lid) {
-      var cfg = await api({ op: 'cfg' });
-      lid = cfg && cfg.success && cfg.data ? cfg.data.liffId : '';
-      if (!lid) { $('s-load').hidden = true; say('打卡頁尚未設定，請洽系統管理員。'); return; }
-      try { sessionStorage.setItem(key, lid); } catch (e) {}
+  if (!lid) {
+    var cfg = null;
+    try { cfg = await api({ op: 'cfg' }); }
+    catch (e) {
+      $('s-load').hidden = true;
+      say('無法連線到打卡系統（步驟 1：讀取設定），請稍後再試或洽系統管理員。\n' + (e && e.message ? e.message : e));
+      return;
     }
-    await liff.init({ liffId: lid });
-  } catch (e) {
+    lid = cfg && cfg.success && cfg.data ? cfg.data.liffId : '';
+    if (!lid) { $('s-load').hidden = true; say('打卡頁尚未設定，請洽系統管理員。' + (cfg && cfg.message ? '\n' + cfg.message : '')); return; }
+    try { sessionStorage.setItem(key, lid); } catch (e) {}
+  }
+  try { await liff.init({ liffId: lid }); }
+  catch (e) {
+    try { sessionStorage.removeItem(key); } catch (e2) {}
     $('s-load').hidden = true;
-    say('LINE 初始化失敗，請關閉後重新開啟：' + (e && e.message ? e.message : e));
+    say('LINE 初始化失敗（步驟 2），請關閉後重新開啟：\n' + (e && e.message ? e.message : e));
     return;
   }
   if (!liff.isInClient()) { $('s-load').hidden = true; say('請在 LINE 群組內點選打卡連結開啟本頁（不支援用一般瀏覽器開啟）。'); return; }
