@@ -108,7 +108,7 @@ function nowText() {
 }
 
 async function apiGet(op, extra) {
-  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=train&c=' + encodeURIComponent(TENANT) + '&op=' + op + '&t=' + encodeURIComponent(token) + (extra || ''));
+  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=train&co=' + encodeURIComponent(TENANT) + '&op=' + op + '&t=' + encodeURIComponent(token) + (extra || ''));
   return r.json();
 }
 async function apiPost(obj) {
