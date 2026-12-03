@@ -65,6 +65,7 @@
         <button class="btn alt" id="btnPrev" disabled>◀ 上一頁</button>
         <button class="btn" id="btnNext" disabled>下一頁 ▶</button>
       </div>
+      <button class="btn" id="btnEnd" style="background:#16a34a;" disabled>✍ 結束課程，前往簽名</button>
     </div>
   </div>
 
@@ -184,8 +185,8 @@ async function init() {
     if (info.kind === 'slides') {
       if (!info.pages) { say('簡報設定有誤，請聯絡主管'); return; }
       $('cList').innerHTML = '<li>開始時會開啟<b>前置鏡頭</b>，在<b>封面頁</b>自動截圖一張存證（含簡報封面與您的鏡頭影像），截圖後鏡頭即關閉。</li>' +
-        '<li>請按「下一頁」<b>逐頁閱讀</b>，共 ' + info.pages + ' 頁。</li>' +
-        '<li>翻到最後一頁後需在畫面上<b>簽名</b>，才算完成。</li>' +
+        '<li>可按「上一頁／下一頁」閱讀，共 ' + info.pages + ' 頁。</li>' +
+        '<li>閱讀完畢可隨時按「<b>結束課程</b>」，在畫面上<b>簽名</b>後才算完成。</li>' +
         '<li>照片與簽名僅供公司教育訓練出勤紀錄使用。</li>';
     } else if (!info.videoUrl) { say('影片網址設定有誤，請聯絡主管'); return; }
     $('cTitle').textContent = info.title;
@@ -243,8 +244,8 @@ function navUi() {
   $('pgInfo').textContent = '第 ' + (cur + 1) + ' / ' + n + ' 頁';
   $('prog').style.width = Math.round((maxSeen + 1) / n * 100) + '%';
   $('btnPrev').disabled = !started || cur === 0;
-  $('btnNext').disabled = !started;
-  $('btnNext').textContent = last ? '✍ 完成，前往簽名' : '下一頁 ▶';
+  $('btnNext').disabled = !started || last;
+  $('btnEnd').disabled = !started;
 }
 async function goPage(i) {
   if (i < 0 || i >= info.pages) return;
@@ -279,14 +280,16 @@ async function slideStart() {
   } catch (e) { say('連線失敗，請確認網路後重新整理：' + e.message); return; }
   started = true; finishing = true;   // finishing：關鏡頭時不跳「鏡頭中斷」
   stopCam(); $('cam').hidden = true;
-  $('pInfo').textContent = '封面截圖完成。請按「下一頁」逐頁閱讀，翻到最後一頁後簽名。';
+  $('pInfo').textContent = '封面截圖完成。請按「下一頁」閱讀，閱讀完畢按「結束課程」簽名。';
   navUi();
   if (info.pages > 1) getPage(1).catch(function () {});
 }
 $('btnPrev').addEventListener('click', function () { goPage(cur - 1); });
-$('btnNext').addEventListener('click', function () {
-  if (cur >= info.pages - 1) { say(''); show('s-sign'); sigInit(); return; }
-  goPage(cur + 1);
+$('btnNext').addEventListener('click', function () { goPage(cur + 1); });
+$('btnEnd').addEventListener('click', function () {
+  if (!started) return;
+  if (!confirm('確定要結束課程並簽名嗎？')) return;
+  say(''); show('s-sign'); sigInit();
 });
 
 /* ---------- 中途截圖 ---------- */
