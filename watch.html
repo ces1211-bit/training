@@ -21,6 +21,9 @@
   .vbox { position: relative; background: #000; border-radius: 10px; overflow: hidden; }
   video#vid { width: 100%; display: block; max-height: 60vh; background: #000; }
   video#cam { position: absolute; right: 8px; bottom: 8px; width: 84px; height: 112px; object-fit: cover; border: 2px solid #fff; border-radius: 8px; transform: scaleX(-1); background: #222; }
+  img#sld { width: 100%; display: block; max-height: 60vh; object-fit: contain; background: #000; -webkit-touch-callout: none; user-select: none; pointer-events: none; }
+  .nav2 { display: flex; gap: 10px; }
+  .nav2 .btn { flex: 1; }
   .bar { height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; margin-top: 10px; }
   .bar > div { height: 100%; width: 0; background: #22c55e; }
   #sig { width: 100%; height: 200px; border: 2px dashed #94a3b8; border-radius: 10px; background: #fff; touch-action: none; display: block; }
@@ -36,7 +39,7 @@
   <div class="card" id="s-consent" hidden>
     <h1 id="cTitle">教育訓練</h1>
     <div class="sub" id="cSub"></div>
-    <ul>
+    <ul id="cList">
       <li>觀看時會開啟<b>前置鏡頭</b>，並在<b>開始、中途（2 次）、結束</b>自動截圖存證，截圖含<b>播放畫面與您的鏡頭影像</b>。</li>
       <li>影片不可快轉、不可倒退；離開本頁會自動暫停。</li>
       <li>看完後需在畫面上<b>簽名</b>，才算完成。</li>
@@ -50,11 +53,19 @@
     <h1 id="pTitle"></h1>
     <div class="vbox">
       <video id="vid" playsinline webkit-playsinline preload="auto" crossorigin="anonymous" controlsList="nodownload noplaybackrate" disablePictureInPicture></video>
+      <img id="sld" alt="" draggable="false" hidden>
       <video id="cam" muted playsinline></video>
     </div>
     <div class="bar"><div id="prog"></div></div>
     <div class="sub" id="pInfo" style="margin-top:6px;"></div>
     <button class="btn" id="btnPlay">▶ 播放</button>
+    <div id="sldNav" hidden>
+      <div class="sub" id="pgInfo" style="text-align:center;margin-top:10px;font-weight:700;"></div>
+      <div class="nav2">
+        <button class="btn alt" id="btnPrev" disabled>◀ 上一頁</button>
+        <button class="btn" id="btnNext" disabled>下一頁 ▶</button>
+      </div>
+    </div>
   </div>
 
   <!-- 3 簽名頁 -->
@@ -96,8 +107,8 @@ function nowText() {
   return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
 }
 
-async function apiGet(op) {
-  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=train&c=' + encodeURIComponent(TENANT) + '&op=' + op + '&t=' + encodeURIComponent(token));
+async function apiGet(op, extra) {
+  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=train&c=' + encodeURIComponent(TENANT) + '&op=' + op + '&t=' + encodeURIComponent(token) + (extra || ''));
   return r.json();
 }
 async function apiPost(obj) {
@@ -134,14 +145,15 @@ function shot(label) {
   return compose(label, false);   // 影片畫面無法讀取時，退回只含鏡頭＋資訊列
 }
 function compose(label, withVideo) {
-  var v = $('vid'), cam = $('cam'), c = $('snap');
-  var vw = v.videoWidth, vh = v.videoHeight, W = 800, H = 450;
+  var sl = !!(info && info.kind === 'slides');
+  var v = $('vid'), im = $('sld'), cam = $('cam'), c = $('snap');
+  var vw = sl ? im.naturalWidth : v.videoWidth, vh = sl ? im.naturalHeight : v.videoHeight, W = 800, H = 450;
   if (vw && vh) H = Math.round(W * vh / vw);
   c.width = W; c.height = H;
   var g = c.getContext('2d');
   g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
-  if (withVideo && vw && vh && v.readyState >= 2) {
-    try { g.drawImage(v, 0, 0, W, H); } catch (e) {}
+  if (withVideo && vw && vh && (sl ? im.complete : v.readyState >= 2)) {
+    try { g.drawImage(sl ? im : v, 0, 0, W, H); } catch (e) {}
   }
   var cw = cam.videoWidth, ch = cam.videoHeight, barH = 46;
   if (cw && ch) {
@@ -156,7 +168,7 @@ function compose(label, withVideo) {
   g.fillText((info ? info.name : '') + '　' + (info ? info.title : ''), 10, H - barH + 14, W - 20);
   g.font = '14px sans-serif';
   var d = v.duration || 0;
-  g.fillText(label + '　' + nowText() + '　進度 ' + mmss(v.currentTime) + ' / ' + mmss(d), 10, H - barH + 33, W - 20);
+  g.fillText(label + '　' + nowText() + (sl ? '　第 ' + (cur + 1) + ' / ' + info.pages + ' 頁' : '　進度 ' + mmss(v.currentTime) + ' / ' + mmss(d)), 10, H - barH + 33, W - 20);
   try { return c.toDataURL('image/jpeg', 0.72); } catch (e) { return ''; }
 }
 
@@ -169,7 +181,13 @@ async function init() {
     if (!r.success) { say(r.message); return; }
     info = r.data;
     if (info.done) { show('s-done'); $('dInfo').textContent = info.title + '　已於 ' + info.doneAt + ' 完成'; return; }
-    if (!info.videoUrl) { say('影片網址設定有誤，請聯絡主管'); return; }
+    if (info.kind === 'slides') {
+      if (!info.pages) { say('簡報設定有誤，請聯絡主管'); return; }
+      $('cList').innerHTML = '<li>開始時會開啟<b>前置鏡頭</b>，在<b>封面頁</b>自動截圖一張存證（含簡報封面與您的鏡頭影像），截圖後鏡頭即關閉。</li>' +
+        '<li>請按「下一頁」<b>逐頁閱讀</b>，共 ' + info.pages + ' 頁。</li>' +
+        '<li>翻到最後一頁後需在畫面上<b>簽名</b>，才算完成。</li>' +
+        '<li>照片與簽名僅供公司教育訓練出勤紀錄使用。</li>';
+    } else if (!info.videoUrl) { say('影片網址設定有誤，請聯絡主管'); return; }
     $('cTitle').textContent = info.title;
     $('cSub').textContent = info.name + ' 您好' + (info.deadline ? '　截止日：' + info.deadline : '');
     show('s-consent');
@@ -190,11 +208,85 @@ $('btnAgree').addEventListener('click', async function () {
     return;
   }
   $('pTitle').textContent = info.title;
+  if (info.kind === 'slides') { slideStart(); return; }
   var v = $('vid');
   v.crossOrigin = 'anonymous';
   v.src = info.videoUrl;
   v.load();
   show('s-play');
+});
+
+/* ---------- 簡報：封面截圖後手動翻頁，翻到最後一頁才可簽名 ---------- */
+var cur = 0, pics = {}, loadingPg = {}, maxSeen = 0;
+function getPage(i) {
+  if (pics[i]) return Promise.resolve(pics[i]);
+  if (!loadingPg[i]) {
+    loadingPg[i] = apiGet('slide', '&i=' + i).then(function (r) {
+      delete loadingPg[i];
+      if (!r.success) throw new Error(r.message);
+      pics[i] = r.data.src;
+      return pics[i];
+    }, function (e) { delete loadingPg[i]; throw e; });
+  }
+  return loadingPg[i];
+}
+function imgLoad(src) {
+  return new Promise(function (ok, bad) {
+    var im = $('sld');
+    im.onload = function () { ok(); };
+    im.onerror = function () { bad(new Error('圖片載入失敗')); };
+    im.src = src;
+  });
+}
+function navUi() {
+  var n = info.pages, last = cur >= n - 1;
+  $('pgInfo').textContent = '第 ' + (cur + 1) + ' / ' + n + ' 頁';
+  $('prog').style.width = Math.round((maxSeen + 1) / n * 100) + '%';
+  $('btnPrev').disabled = !started || cur === 0;
+  $('btnNext').disabled = !started;
+  $('btnNext').textContent = last ? '✍ 完成，前往簽名' : '下一頁 ▶';
+}
+async function goPage(i) {
+  if (i < 0 || i >= info.pages) return;
+  $('btnPrev').disabled = true; $('btnNext').disabled = true;
+  try {
+    await imgLoad(await getPage(i));
+    cur = i;
+    if (i > maxSeen) maxSeen = i;
+    say('');
+    if (i + 1 < info.pages) getPage(i + 1).catch(function () {});   // 預先載入下一頁
+  } catch (e) {
+    say('載入失敗，請再按一次：' + e.message);
+  }
+  navUi();
+}
+async function slideStart() {
+  show('s-play');
+  $('vid').hidden = true; $('btnPlay').hidden = true;
+  $('sld').hidden = false; $('sldNav').hidden = false;
+  $('pInfo').textContent = '正在載入封面…';
+  try {
+    await imgLoad(await getPage(0));
+  } catch (e) { say('封面載入失敗，請重新整理：' + e.message); return; }
+  navUi();
+  $('pInfo').textContent = '封面截圖中，請看著鏡頭…';
+  await new Promise(function (r) { setTimeout(r, 1500); });
+  var photo = shot('封面');
+  if (!photo) { say('無法取得截圖，請重新整理本頁'); return; }
+  try {
+    var r = await apiPost({ op: 'start', t: token, photo: photo, device: navigator.userAgent });
+    if (!r.success) { say(r.message); return; }
+  } catch (e) { say('連線失敗，請確認網路後重新整理：' + e.message); return; }
+  started = true; finishing = true;   // finishing：關鏡頭時不跳「鏡頭中斷」
+  stopCam(); $('cam').hidden = true;
+  $('pInfo').textContent = '封面截圖完成。請按「下一頁」逐頁閱讀，翻到最後一頁後簽名。';
+  navUi();
+  if (info.pages > 1) getPage(1).catch(function () {});
+}
+$('btnPrev').addEventListener('click', function () { goPage(cur - 1); });
+$('btnNext').addEventListener('click', function () {
+  if (cur >= info.pages - 1) { say(''); show('s-sign'); sigInit(); return; }
+  goPage(cur + 1);
 });
 
 /* ---------- 中途截圖 ---------- */
