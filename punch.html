@@ -32,15 +32,18 @@
   <div class="card" id="s-main" hidden>
     <h1 id="hTitle"></h1>
     <div class="sub" id="hSub"></div>
-    <div class="vbox"><video id="cam" autoplay playsinline muted></video><img id="shot" hidden alt=""></div>
-    <div class="sub" id="camInfo"></div>
-    <div class="sub" id="gpsInfo">定位將於拍照時取得</div>
-    <button class="btn alt" id="btnCam" hidden>🔄 重新開啟鏡頭</button>
-    <button class="btn warn" id="btnNative" hidden>📱 鏡頭無法使用？改用手機相機拍照</button>
-    <button class="btn" id="btnShot" disabled>📷 拍照</button>
-    <button class="btn" id="btnSubmit" hidden>✅ 送出打卡</button>
-    <button class="btn alt" id="btnRetake" hidden>重拍</button>
-    <input type="file" id="fileIn" accept="image/*" capture="user" hidden>
+    <div id="camArea">
+      <div class="vbox"><video id="cam" autoplay playsinline muted></video><img id="shot" hidden alt=""></div>
+      <div class="sub" id="camInfo"></div>
+      <div class="sub" id="gpsInfo">定位將於拍照時取得</div>
+      <button class="btn alt" id="btnCam" hidden>🔄 重新開啟鏡頭</button>
+      <button class="btn warn" id="btnNative" hidden>📱 鏡頭無法使用？改用手機相機拍照</button>
+      <button class="btn" id="btnShot" disabled>📷 拍照</button>
+      <button class="btn" id="btnSubmit" hidden>✅ 送出打卡</button>
+      <button class="btn alt" id="btnRetake" hidden>重拍</button>
+      <input type="file" id="fileIn" accept="image/*" capture="user" hidden>
+    </div>
+    <button class="btn alt" id="btnSwitch"></button>
   </div>
 
   <div class="card" id="s-done" hidden>
@@ -55,6 +58,7 @@ var GAS_URL = 'https://script.google.com/macros/s/AKfycbwA482cqxXjEucxwQPLEXzHZS
 
 var tg = window.Telegram && window.Telegram.WebApp;
 var initData = tg ? tg.initData : '';
+var curType = '';                // 本次打卡類型（系統判斷或手動切換）
 var info = null, stream = null, offset = 0, pos = null, photo = '', busy = false;
 var via = 'cam';                 // cam＝網頁鏡頭；native＝手機相機（備援）
 var camTry = 0, camBusy = false, camOk = false, posAsked = false;
@@ -340,20 +344,22 @@ function retake() {
   }
 }
 
+function unlockBtns() { $('btnSubmit').disabled = false; $('btnRetake').disabled = false; $('btnSwitch').disabled = false; }
+
 async function submit() {
   if (busy || !photo || !pos) return;
   busy = true; say('');
-  $('btnSubmit').disabled = true; $('btnRetake').disabled = true;
+  $('btnSubmit').disabled = true; $('btnRetake').disabled = true; $('btnSwitch').disabled = true;
   try {
-    var r = await api({ op: 'submit', photo: photo, lat: pos.lat, lng: pos.lng, via: via });
-    if (!r.success) { say(r.message); $('btnSubmit').disabled = false; $('btnRetake').disabled = false; busy = false; return; }
+    var r = await api({ op: 'submit', type: curType, photo: photo, lat: pos.lat, lng: pos.lng, via: via });
+    if (!r.success) { say(r.message); unlockBtns(); busy = false; return; }
     stopCam();
     $('s-main').hidden = true; $('s-done').hidden = false;
     $('dMsg').textContent = r.message + '\n照片與結果已發送到案場群組。';
     setTimeout(function () { if (tg) tg.close(); }, 2500);
   } catch (e) {
     say('送出失敗，請確認網路後再按一次：' + e.message);
-    $('btnSubmit').disabled = false; $('btnRetake').disabled = false;
+    unlockBtns();
   }
   busy = false;
 }
@@ -361,7 +367,7 @@ async function submit() {
 /* ---------- 頁面離開／回來：釋放與重開鏡頭 ---------- */
 window.addEventListener('pagehide', stopCam);
 document.addEventListener('visibilitychange', function () {
-  if (!info || $('s-main').hidden) return;
+  if (!info || $('s-main').hidden || $('camArea').hidden) return;
   if (document.hidden) {
     if (!photo && camOk) { stopCam(); camOk = false; }
   } else if (!photo && !camOk && !stream && !camBusy && via === 'cam') {
@@ -370,30 +376,58 @@ document.addEventListener('visibilitychange', function () {
   }
 });
 
+/** 回到拍照前的畫面 */
+function resetShotUi() {
+  photo = ''; pos = null; via = 'cam'; camOk = false; posAsked = false;
+  $('shot').hidden = true; $('cam').hidden = false;
+  $('btnShot').hidden = false; $('btnShot').disabled = true;
+  $('btnSubmit').hidden = true; $('btnRetake').hidden = true;
+  $('btnCam').hidden = true; $('btnNative').hidden = true;
+  $('camInfo').textContent = '';
+  $('gpsInfo').textContent = '定位將於拍照時取得';
+}
+
+/* ---------- 讀取打卡資訊（type 空白＝由系統判斷上哨／下哨） ---------- */
+async function load(type) {
+  say('');
+  camTry++; stopCam();
+  $('s-main').hidden = true;
+  var r;
+  try { r = await api({ op: 'info', type: type || '' }); }
+  catch (e) { say('連線失敗，請稍後再試：' + e.message); return; }
+  if (!r.success) { say(r.message); return; }
+  info = r.data;
+  curType = info.type;
+  offset = info.nowMs - Date.now();
+  $('hTitle').textContent = info.typeText + '　' + info.name;
+  $('hSub').textContent = info.siteName + (info.address ? '\n' + info.address : '') +
+    (info.scheduled ? '' : '\n⚠ 此時段無排班') + (info.note ? '\n⚠ ' + info.note : '');
+  $('btnSwitch').hidden = !!info.done;
+  $('btnSwitch').disabled = false;
+  $('btnSwitch').textContent = info.manual
+    ? '↩ 改回系統判定「' + (info.auto === 'U' ? '上哨' : '下哨') + '打卡」'
+    : (curType === 'U' ? '不是要上哨？改為「下哨打卡」' : '不是要下哨？改為「上哨打卡」');
+  $('s-main').hidden = false;
+  resetShotUi();
+  if (info.block) { say(info.block); $('camArea').hidden = true; return; }
+  $('camArea').hidden = false;
+  startCam();
+}
+
 async function init() {
   if (tg) {
     tg.ready(); tg.expand();
     try { if (tg.disableVerticalSwipes) tg.disableVerticalSwipes(); } catch (e) {}
   }
-  if (!initData) { say('請從 Telegram 案場群組的「上班打卡／下班打卡」按鈕開啟本頁。'); return; }
-  try {
-    var r = await api({ op: 'info' });
-    if (!r.success) { say(r.message); return; }
-    info = r.data;
-    offset = info.nowMs - Date.now();
-    $('hTitle').textContent = info.typeText + '　' + info.name;
-    $('hSub').textContent = info.siteName + (info.address ? '\n' + info.address : '') + (info.note ? '\n⚠ ' + info.note : '');
-    $('s-main').hidden = false;
-    $('btnShot').addEventListener('click', shoot);
-    $('btnRetake').addEventListener('click', retake);
-    $('btnSubmit').addEventListener('click', submit);
-    $('btnCam').addEventListener('click', startCam);
-    $('btnNative').addEventListener('click', openNative);
-    $('fileIn').addEventListener('change', onNativeFile);
-    startCam();
-  } catch (e) {
-    say('連線失敗，請稍後再試：' + e.message);
-  }
+  if (!initData) { say('請從 Telegram 案場群組的「上下哨打卡」按鈕開啟本頁。'); return; }
+  $('btnShot').addEventListener('click', shoot);
+  $('btnRetake').addEventListener('click', retake);
+  $('btnSubmit').addEventListener('click', submit);
+  $('btnCam').addEventListener('click', startCam);
+  $('btnNative').addEventListener('click', openNative);
+  $('fileIn').addEventListener('change', onNativeFile);
+  $('btnSwitch').addEventListener('click', function () { if (!busy) load(curType === 'U' ? 'D' : 'U'); });
+  load('');
 }
 init();
 </script>

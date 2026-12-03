@@ -385,7 +385,11 @@ async function load(type) {
   $('hTitle').textContent = info.typeText + '　' + info.name;
   $('hSub').textContent = info.siteName + (info.address ? '\n' + info.address : '') +
     (info.scheduled ? '' : '\n⚠ 此時段無排班') + (info.note ? '\n⚠ ' + info.note : '');
-  $('btnSwitch').textContent = curType === 'U' ? '不是要上哨？改為「下哨打卡」' : '不是要下哨？改為「上哨打卡」';
+  $('btnSwitch').hidden = !!info.done;              // 本班次已完成：不顯示切換
+  $('btnSwitch').disabled = false;
+  $('btnSwitch').textContent = info.manual
+    ? '↩ 改回系統判定「' + (info.auto === 'U' ? '上哨' : '下哨') + '打卡」'
+    : (curType === 'U' ? '不是要上哨？改為「下哨打卡」' : '不是要下哨？改為「上哨打卡」');
   $('s-main').hidden = false;
   resetShotUi();
   if (info.block) { say(info.block); $('camArea').hidden = true; return; }
