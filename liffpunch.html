@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>保全打卡</title>
+<link rel="preconnect" href="https://mwtagcxkhnwvgkktldss.supabase.co" crossorigin>
 <script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <style>
   * { box-sizing: border-box; }
@@ -74,7 +75,8 @@ var TENANT = getQ('c') || 'HD';   // 公司代號：LIFF 的 Endpoint URL 加 ?c
 var idToken = '', siteId = '', curType = '';
 var info = null, stream = null, offset = 0, pos = null, photo = '', busy = false;
 var via = 'cam';                 // cam＝網頁鏡頭；native＝手機相機（備援）
-var camTry = 0, camBusy = false, camOk = false, posAsked = false;
+var camTry = 0, camBusy = false, camOk = false, posAsked = false, prePos = null;
+var PRE_POS_MAX_MS = 60000;      // 鏡頭開啟時先取得的定位，60 秒內拍照直接沿用
 var NATIVE_MAX_AGE_MS = 180000;  // 備援拍照：照片拍攝時間須在 3 分鐘內
 
 function $(id) { return document.getElementById(id); }
@@ -109,7 +111,7 @@ function getPos() {
     navigator.geolocation.getCurrentPosition(
       function (p) { resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy || 0 }); },
       function (e) { reject(new Error(e.message || '定位失敗')); },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
     );
   });
 }
@@ -158,16 +160,21 @@ function showCamFail() {
   $('btnNative').hidden = false;
 }
 
+function camLive() {
+  return !!stream && stream.getVideoTracks().some(function (t) { return t.readyState === 'live'; });
+}
 function camReady() {
   camOk = true;
-  $('btnShot').disabled = false;
+  $('btnShot').disabled = !info;     // 打卡資料還沒讀到前先不能拍
   $('btnCam').hidden = true;
   $('btnNative').hidden = true;
   $('camInfo').textContent = '';
   say('');
-  if (!posAsked) {       // 鏡頭就緒後才要定位，避免兩個權限視窗互相干擾
+  if (!posAsked && info) {           // 鏡頭就緒後才要定位，避免兩個權限視窗互相干擾
     posAsked = true;
     getPos().then(function (p) {
+      p.t = Date.now(); prePos = p;  // 拍照時直接沿用
+      if (!info) return;
       var d = distLine(p);
       $('gpsInfo').textContent = '目前定位誤差約 ' + Math.round(p.acc) + ' 公尺' + (d ? '　' + d : '');
     }).catch(function () {});
@@ -279,25 +286,32 @@ function showShot() {
 
 /** 回到拍照前的畫面 */
 function resetShotUi() {
-  photo = ''; pos = null; via = 'cam'; camOk = false; posAsked = false;
+  photo = ''; pos = null; via = 'cam'; posAsked = false;
+  camOk = camOk && camLive();        // 鏡頭已開著就沿用，不重開
   $('shot').hidden = true; $('cam').hidden = false;
-  $('btnShot').hidden = false; $('btnShot').disabled = true;
+  $('btnShot').hidden = false; $('btnShot').disabled = !camOk;
   $('btnSubmit').hidden = true; $('btnRetake').hidden = true;
   $('btnCam').hidden = true; $('btnNative').hidden = true;
-  $('camInfo').textContent = '';
+  if (!camBusy) $('camInfo').textContent = '';
   $('gpsInfo').textContent = '定位將於拍照時取得';
 }
 
 /* ---------- 網頁鏡頭拍照 ---------- */
 async function shoot() {
-  if (busy) return;
+  if (busy || !info) return;
   busy = true; say('');
   $('btnShot').disabled = true;
-  try { pos = await getPos(); }
-  catch (e) {
-    say('無法取得定位：' + e.message + '\n請開啟手機定位，並允許 LINE 使用位置。');
-    $('btnShot').disabled = false; busy = false; return;
+  if (prePos && Date.now() - prePos.t < PRE_POS_MAX_MS) {
+    pos = prePos;
+  } else {
+    $('gpsInfo').textContent = '正在取得定位…';
+    try { pos = await getPos(); }
+    catch (e) {
+      say('無法取得定位：' + e.message + '\n請開啟手機定位，並允許 LINE 使用位置。');
+      $('btnShot').disabled = false; busy = false; return;
+    }
   }
+  prePos = null;                     // 每次定位只用一次
   var d = distLine(pos);
   $('gpsInfo').textContent = '定位完成（誤差約 ' + Math.round(pos.acc) + ' 公尺）' + (d ? '　' + d : '');
   var v = $('cam');
@@ -370,15 +384,23 @@ function retake() {
 }
 
 /* ---------- 讀取打卡資訊（type 空白＝由系統判斷上哨／下哨） ---------- */
+function loadFail(t) {               // 未綁定、非在職、連線失敗：關鏡頭，只顯示說明
+  camTry++; stopCam(); camOk = false;
+  $('s-main').hidden = true;
+  say(t);
+}
+
 async function load(type) {
   say('');
-  camTry++; stopCam();
-  $('s-main').hidden = true; $('s-load').hidden = false;
+  info = null;
+  $('hTitle').textContent = '讀取打卡資料中…';
+  $('hSub').textContent = '';
+  $('btnSwitch').hidden = true;
+  $('btnShot').disabled = true;
   var r;
   try { r = await api({ op: 'info', type: type || '' }); }
-  catch (e) { $('s-load').hidden = true; say('連線失敗，請稍後再試：' + e.message); return; }
-  $('s-load').hidden = true;
-  if (!r.success) { say(r.message); return; }      // 未綁定、非在職等：只顯示說明，不顯示打卡畫面
+  catch (e) { loadFail('連線失敗，請稍後再試：' + e.message); return; }
+  if (!r.success) { loadFail(r.message); return; }
   info = r.data;
   curType = info.type;
   offset = info.nowMs - Date.now();
@@ -392,9 +414,15 @@ async function load(type) {
     : (curType === 'U' ? '不是要上哨？改為「下哨打卡」' : '不是要下哨？改為「上哨打卡」');
   $('s-main').hidden = false;
   resetShotUi();
-  if (info.block) { say(info.block); $('camArea').hidden = true; return; }
+  if (info.block) { camTry++; stopCam(); camOk = false; say(info.block); $('camArea').hidden = true; return; }
   $('camArea').hidden = false;
-  startCam();
+  if (camOk) {                                      // 鏡頭已在讀資料時開好
+    var pr = $('cam').play();
+    if (pr && pr.catch) pr.catch(function () {});
+    camReady();
+  } else if (!camBusy) {
+    startCam();
+  }
 }
 
 /* ---------- 送出 ---------- */
@@ -471,7 +499,7 @@ async function init() {
   $('btnClose').addEventListener('click', function () { try { liff.closeWindow(); } catch (e) {} });
 
   var lid = '', key = 'liffId_' + TENANT;
-  try { lid = sessionStorage.getItem(key) || ''; } catch (e) {}
+  try { lid = localStorage.getItem(key) || ''; } catch (e) {}       // 記在手機上，下次開啟不必再問伺服器
   if (!lid) {
     var cfg = null;
     try { cfg = await api({ op: 'cfg' }); }
@@ -482,11 +510,11 @@ async function init() {
     }
     lid = cfg && cfg.success && cfg.data ? cfg.data.liffId : '';
     if (!lid) { $('s-load').hidden = true; say('打卡頁尚未設定，請洽系統管理員。' + (cfg && cfg.message ? '\n' + cfg.message : '')); return; }
-    try { sessionStorage.setItem(key, lid); } catch (e) {}
+    try { localStorage.setItem(key, lid); } catch (e) {}
   }
   try { await liff.init({ liffId: lid }); }
   catch (e) {
-    try { sessionStorage.removeItem(key); } catch (e2) {}
+    try { localStorage.removeItem(key); } catch (e2) {}
     $('s-load').hidden = true;
     say('LINE 初始化失敗（步驟 2），請關閉後重新開啟：\n' + (e && e.message ? e.message : e));
     return;
@@ -496,6 +524,9 @@ async function init() {
   siteId = getQ('s');
   if (!idToken) { $('s-load').hidden = true; say('無法取得 LINE 登入資料，請關閉後重新開啟。'); return; }
   if (!siteId) { $('s-load').hidden = true; say('打卡連結不完整，請從群組公告的打卡連結開啟。'); return; }
+  $('s-load').hidden = true;
+  $('s-main').hidden = false;
+  startCam();                        // 開鏡頭與讀取打卡資料同時進行
   load('');
 }
 init();
