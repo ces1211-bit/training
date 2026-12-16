@@ -25,6 +25,9 @@
   video#cam { width: 100%; display: block; max-height: 62vh; object-fit: cover; transform: scaleX(-1); background: #000; }
   img#shot { width: 100%; display: block; max-height: 62vh; object-fit: contain; background: #000; }
   [hidden] { display: none !important; }
+  .swbox { background: #fef3c7; color: #92400e; border-radius: 10px; padding: 12px; margin-top: 10px; font-size: .95rem; white-space: pre-line; }
+  .swopt { display: block; padding: 10px; border: 1px solid #fcd34d; border-radius: 8px; margin-top: 8px; background: #fff; color: #1e293b; }
+  .swpick { background: #eff6ff; color: #1e3a8a; border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-weight: 600; white-space: pre-line; }
 </style>
 </head>
 <body>
@@ -36,6 +39,13 @@
   <div class="card" id="s-main" hidden>
     <h1 id="hTitle"></h1>
     <div class="sub" id="hSub"></div>
+    <div id="swapBox" hidden>
+      <div class="swbox" id="swapText"></div>
+      <div id="swapList"></div>
+      <button class="btn" id="btnSwPend">🔄 換哨待核准（請主管修正班表）</button>
+      <button class="btn warn" id="btnSwCash">💵 現金班（私下調換）</button>
+    </div>
+    <div class="swpick" id="swapPicked" hidden></div>
     <div id="camArea">
       <div class="vbox"><video id="cam" autoplay playsinline muted></video><img id="shot" hidden alt=""></div>
       <div class="sub" id="camInfo"></div>
@@ -78,6 +88,7 @@ var via = 'cam';                 // cam＝網頁鏡頭；native＝手機相機�
 var camTry = 0, camBusy = false, camOk = false, posAsked = false, prePos = null;
 var PRE_POS_MAX_MS = 60000;      // 鏡頭開啟時先取得的定位，60 秒內拍照直接沿用
 var NATIVE_MAX_AGE_MS = 180000;  // 備援拍照：照片拍攝時間須在 3 分鐘內
+var swap = null;                 // 換哨選擇：{mode:'CASH'|'PEND', key, name}
 
 function $(id) { return document.getElementById(id); }
 function p2(n) { return ('0' + n).slice(-2); }
@@ -259,6 +270,7 @@ function composeFrom(src, vw, vh, p, tag) {
   var fs = Math.max(14, Math.round(W / 30)), lh = Math.round(fs * 1.45);
   var lines = [
     '【' + info.typeText + '】' + info.name,
+    swapTag(),
     info.siteName,
     info.address,
     twText(nowMs()),
@@ -390,13 +402,69 @@ function loadFail(t) {               // 未綁定、非在職、連線失敗：�
   say(t);
 }
 
+/* ---------- 換哨：班表不是本人時，先選「換哨待核准」或「現金班」 ---------- */
+function swapTag() {
+  if (swap) return (swap.mode === 'CASH' ? '現金班' : '換哨待核准') + '：代 ' + swap.name;
+  return info && info.swapInherit ? info.swapInherit.text : '';
+}
+function showSwap() {
+  var c = (info && info.swapCands) || [];
+  $('swapPicked').hidden = true;
+  if (!info || !info.swapNeed || !c.length) { $('swapBox').hidden = true; return false; }
+  $('swapText').textContent = '此時段班表為：\n' + c.map(function (x) { return '・' + x.name + '　' + x.shift; }).join('\n') +
+    '\n\n您不在班表上，請選擇上哨方式：' + (c.length > 1 ? '\n（請先點選您代替的人員）' : '');
+  var box = $('swapList');
+  box.innerHTML = '';
+  if (c.length > 1) {
+    c.forEach(function (x, i) {
+      var lb = document.createElement('label'), rd = document.createElement('input');
+      lb.className = 'swopt';
+      rd.type = 'radio'; rd.name = 'swWho'; rd.value = String(i);
+      lb.appendChild(rd);
+      lb.appendChild(document.createTextNode(' 代 ' + x.name + '　' + x.shift));
+      box.appendChild(lb);
+    });
+  }
+  $('swapBox').hidden = false;
+  return true;
+}
+function pickSwap(mode) {
+  if (busy || !info) return;
+  var c = info.swapCands || [], x = null;
+  if (c.length === 1) x = c[0];
+  else {
+    var ck = document.querySelector('input[name="swWho"]:checked');
+    if (ck) x = c[Number(ck.value)];
+  }
+  if (!x) { say('請先點選您代替的人員'); return; }
+  say('');
+  swap = { mode: mode, key: x.key, name: x.name };
+  $('swapBox').hidden = true;
+  $('swapPicked').textContent = (mode === 'CASH' ? '💵 現金班（私下調換）' : '🔄 換哨待核准（請主管修正班表）') + '\n代 ' + x.name + '　' + x.shift;
+  $('swapPicked').hidden = false;
+  showCamArea();
+}
+function showCamArea() {
+  $('camArea').hidden = false;
+  if (camOk && camLive()) {                         // 鏡頭已在讀資料時開好
+    var pr = $('cam').play();
+    if (pr && pr.catch) pr.catch(function () {});
+    camReady();
+  } else if (!camBusy) {
+    startCam();
+  }
+}
+
 async function load(type) {
   say('');
   info = null;
+  swap = null;
   $('hTitle').textContent = '讀取打卡資料中…';
   $('hSub').textContent = '';
   $('btnSwitch').hidden = true;
   $('btnShot').disabled = true;
+  $('swapBox').hidden = true;
+  $('swapPicked').hidden = true;
   var r;
   try { r = await api({ op: 'info', type: type || '' }); }
   catch (e) { loadFail('連線失敗，請稍後再試：' + e.message); return; }
@@ -406,7 +474,8 @@ async function load(type) {
   offset = info.nowMs - Date.now();
   $('hTitle').textContent = info.typeText + '　' + info.name;
   $('hSub').textContent = info.siteName + (info.address ? '\n' + info.address : '') +
-    (info.scheduled ? '' : '\n⚠ 此時段無排班') + (info.note ? '\n⚠ ' + info.note : '');
+    (info.scheduled || info.swapNeed || info.swapInherit ? '' : '\n⚠ 此時段無排班') +
+    (info.swapInherit ? '\n⚠ ' + info.swapInherit.label : '') + (info.note ? '\n⚠ ' + info.note : '');
   $('btnSwitch').hidden = !!info.done;              // 本班次已完成：不顯示切換
   $('btnSwitch').disabled = false;
   $('btnSwitch').textContent = info.manual
@@ -415,14 +484,8 @@ async function load(type) {
   $('s-main').hidden = false;
   resetShotUi();
   if (info.block) { camTry++; stopCam(); camOk = false; say(info.block); $('camArea').hidden = true; return; }
-  $('camArea').hidden = false;
-  if (camOk) {                                      // 鏡頭已在讀資料時開好
-    var pr = $('cam').play();
-    if (pr && pr.catch) pr.catch(function () {});
-    camReady();
-  } else if (!camBusy) {
-    startCam();
-  }
+  if (showSwap()) { $('camArea').hidden = true; return; }   // 先選換哨方式，再顯示鏡頭
+  showCamArea();
 }
 
 /* ---------- 送出 ---------- */
@@ -432,7 +495,8 @@ async function submit() {
   $('btnSubmit').disabled = true; $('btnRetake').disabled = true; $('btnSwitch').disabled = true;
   var r;
   try {
-    r = await api({ op: 'submit', type: curType, photo: photo, lat: pos.lat, lng: pos.lng, via: via });
+    r = await api({ op: 'submit', type: curType, photo: photo, lat: pos.lat, lng: pos.lng, via: via,
+      swap: swap ? { mode: swap.mode, key: swap.key } : null });
   } catch (e) {
     say('送出失敗，請確認網路後再按一次：' + e.message);
     $('btnSubmit').disabled = false; $('btnRetake').disabled = false; $('btnSwitch').disabled = false;
@@ -496,6 +560,8 @@ async function init() {
   $('btnNative').addEventListener('click', openNative);
   $('fileIn').addEventListener('change', onNativeFile);
   $('btnSwitch').addEventListener('click', function () { if (!busy) load(curType === 'U' ? 'D' : 'U'); });
+  $('btnSwPend').addEventListener('click', function () { pickSwap('PEND'); });
+  $('btnSwCash').addEventListener('click', function () { pickSwap('CASH'); });
   $('btnClose').addEventListener('click', function () { try { liff.closeWindow(); } catch (e) {} });
 
   var lid = '', key = 'liffId_' + TENANT;
