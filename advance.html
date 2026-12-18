@@ -95,7 +95,7 @@
 <canvas id="snap" hidden></canvas>
 
 <script>
-var GAS_URL = 'https://script.google.com/macros/s/AKfycbwA482cqxXjEucxwQPLEXzHZSndPRniupGw4vceA7SRstJ3dNIxbZwpckkxcZ8YLRW0/exec';
+var GAS_URL = 'https://mwtagcxkhnwvgkktldss.supabase.co/functions/v1/gas-proxy';   // 經 Supabase 轉送（Google 會拒絕帶 c 參數的請求）
 var QS = new URLSearchParams(location.search);
 var TENANT = QS.get('c') || 'HD';
 var K = QS.get('k') || '';
