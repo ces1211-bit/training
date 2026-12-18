@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>預支薪資申請</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f4f6f9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif; color: #1e293b; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 16px; }
+  .card { background: #fff; border-radius: 12px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,.08); margin-bottom: 12px; }
+  h1 { font-size: 1.2rem; margin: 0 0 4px; text-align: center; letter-spacing: 4px; }
+  h2 { font-size: 1rem; margin: 0 0 10px; }
+  .co { text-align: center; font-weight: 700; font-size: 1.05rem; }
+  .sub { color: #64748b; font-size: .85rem; }
+  .r { text-align: right; margin: 6px 0 10px; }
+  .row { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid #e2e8f0; font-size: .95rem; }
+  .lb { width: 76px; flex: none; color: #64748b; }
+  .btn { display: block; width: 100%; padding: 15px; border: 0; border-radius: 12px; background: #2563eb; color: #fff; font-size: 1.15rem; font-weight: 700; margin-top: 12px; }
+  .btn.alt { background: #e2e8f0; color: #334155; }
+  .btn:disabled { opacity: .5; }
+  .msg { padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-size: .9rem; white-space: pre-line; }
+  .err { background: #fee2e2; color: #b91c1c; }
+  .warn { background: #fef3c7; color: #92400e; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips button { padding: 10px 18px; border-radius: 999px; border: 2px solid #cbd5e1; background: #fff; font-size: 1rem; }
+  .chips button.on { border-color: #2563eb; background: #dbeafe; color: #1d4ed8; font-weight: 700; }
+  .inp { width: 100%; padding: 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 1rem; margin-top: 10px; }
+  .inp.big { font-size: 1.5rem; font-weight: 700; text-align: right; }
+  .cn { margin-top: 10px; padding: 10px; background: #f8fafc; border-radius: 8px; font-size: 1.05rem; letter-spacing: 1px; text-align: center; }
+  .vbox { background: #000; border-radius: 10px; overflow: hidden; min-height: 40px; }
+  video#cam { width: 100%; display: block; transform: scaleX(-1); }
+  img#pic { width: 100%; display: block; }
+  #sig { width: 100%; height: 200px; border: 2px dashed #94a3b8; border-radius: 10px; background: #fff; touch-action: none; display: block; }
+  .ck { display: flex; gap: 10px; align-items: flex-start; font-size: .95rem; line-height: 1.5; }
+  .ck input { width: 22px; height: 22px; flex: none; margin-top: 2px; }
+  #dInfo { white-space: pre-line; font-size: .95rem; color: #334155; margin-top: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="msg"></div>
+  <div class="card" id="s-load"><div class="sub">載入中…</div></div>
+
+  <div id="s-form" hidden>
+    <div class="card">
+      <div class="co" id="fCo"></div>
+      <h1>預支薪資申請單</h1>
+      <div class="sub r" id="fDate"></div>
+      <div class="row"><span class="lb">借款人</span><span id="fName"></span></div>
+      <div class="row"><span class="lb">派駐地點</span><span id="fSite"></span></div>
+      <div class="row"><span class="lb">償還日期</span><span id="fDeduct"></span></div>
+    </div>
+
+    <div class="card">
+      <h2>1. 事由</h2>
+      <div class="chips" id="fReasons"></div>
+      <input class="inp" id="fOther" maxlength="50" placeholder="請說明事由" hidden>
+    </div>
+
+    <div class="card">
+      <h2>2. 金額</h2>
+      <div class="sub" id="fRemain"></div>
+      <input class="inp big" id="fAmt" type="number" inputmode="numeric" min="1" step="1" placeholder="請輸入金額">
+      <div class="cn" id="fCn"></div>
+    </div>
+
+    <div class="card">
+      <h2>3. 本人照片（現場拍攝）</h2>
+      <div class="vbox"><video id="cam" muted playsinline hidden></video><img id="pic" alt="" hidden></div>
+      <button class="btn" id="btnCam">📷 開啟前鏡頭</button>
+      <button class="btn" id="btnShot" hidden>拍照</button>
+      <button class="btn alt" id="btnRe" hidden>重拍</button>
+    </div>
+
+    <div class="card">
+      <h2>4. 申請人簽名</h2>
+      <div class="sub" style="margin-bottom:8px;">請用手指在下方框內簽名</div>
+      <canvas id="sig"></canvas>
+      <button class="btn alt" id="btnClear">重寫</button>
+    </div>
+
+    <div class="card">
+      <label class="ck"><input type="checkbox" id="fAgree"><span id="fAgreeTxt"></span></label>
+      <button class="btn" id="btnSubmit">📨 送出申請</button>
+    </div>
+  </div>
+
+  <div class="card" id="s-done" hidden>
+    <h1>✅ 已送出</h1>
+    <div id="dInfo"></div>
+  </div>
+</div>
+<canvas id="snap" hidden></canvas>
+
+<script>
+var GAS_URL = 'https://script.google.com/macros/s/AKfycbwA482cqxXjEucxwQPLEXzHZSndPRniupGw4vceA7SRstJ3dNIxbZwpckkxcZ8YLRW0/exec';
+var QS = new URLSearchParams(location.search);
+var TENANT = QS.get('c') || 'HD';
+var K = QS.get('k') || '';
+var info = null, reason = '', stream = null, photo = '', strokes = 0;
+var CN = ['零', '壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖'];
+
+function $(id) { return document.getElementById(id); }
+function say(t, cls) {
+  $('msg').innerHTML = t ? '<div class="msg ' + (cls || 'err') + '"></div>' : '';
+  if (t) { $('msg').firstChild.textContent = t; window.scrollTo(0, 0); }
+}
+function p2(n) { return ('0' + n).slice(-2); }
+function nowText() {
+  var d = new Date();
+  return (d.getFullYear() - 1911) + '/' + p2(d.getMonth() + 1) + '/' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+}
+function money(n) { return Number(n || 0).toLocaleString('en-US'); }
+function cnText(n) {
+  n = Math.floor(Number(n) || 0);
+  if (!(n > 0)) return '新台幣 ＿ 萬 ＿ 仟 ＿ 佰 ＿ 拾 ＿ 元整';
+  var d = [Math.floor(n / 10000) % 10, Math.floor(n / 1000) % 10, Math.floor(n / 100) % 10, Math.floor(n / 10) % 10, n % 10];
+  return '新台幣 ' + CN[d[0]] + ' 萬 ' + CN[d[1]] + ' 仟 ' + CN[d[2]] + ' 佰 ' + CN[d[3]] + ' 拾 ' + CN[d[4]] + ' 元整';
+}
+async function api(obj) {
+  var r = await fetch(GAS_URL + (GAS_URL.indexOf('?') > -1 ? '&' : '?') + 'a=adv&c=' + encodeURIComponent(TENANT), {
+    method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj)
+  });
+  return r.json();
+}
+
+/* ---------- 啟動 ---------- */
+async function init() {
+  if (!K) { $('s-load').hidden = true; say('連結無效（缺少代碼），請回到 LINE 按「借支申請」重新取得。'); return; }
+  if (/^請貼上/.test(GAS_URL)) { $('s-load').hidden = true; say('尚未設定 GAS_URL'); return; }
+  try {
+    var r = await api({ op: 'info', k: K });
+    $('s-load').hidden = true;
+    if (!r.success) { say(r.message); return; }
+    info = r.data;
+    $('fCo').textContent = info.company;
+    $('fDate').textContent = '借款日：' + info.date;
+    $('fName').textContent = info.name;
+    $('fSite').textContent = info.site || '－';
+    $('fDeduct').textContent = info.deduct;
+    $('fAgreeTxt').textContent = info.deduct;
+    $('fRemain').textContent = '本月已申請 ' + money(info.used) + ' 元，最多還可申請 ' + money(info.remain) + ' 元（每月上限 ' + money(info.max) + ' 元）';
+    $('fAmt').max = info.remain;
+    $('fCn').textContent = cnText(0);
+    $('fReasons').innerHTML = '';
+    info.reasons.forEach(function (t) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.textContent = t;
+      b.addEventListener('click', function () { pickReason(t); });
+      $('fReasons').appendChild(b);
+    });
+    pickReason(info.reasons[0]);
+    $('s-form').hidden = false;
+    sigInit();
+  } catch (e) {
+    $('s-load').hidden = true;
+    say('連線失敗，請稍後再試：' + e.message);
+  }
+}
+function pickReason(t) {
+  reason = t;
+  Array.prototype.forEach.call($('fReasons').children, function (b) { b.classList.toggle('on', b.textContent === t); });
+  $('fOther').hidden = t !== '其他';
+}
+$('fAmt').addEventListener('input', function () { $('fCn').textContent = cnText(this.value); });
+
+/* ---------- 鏡頭 ---------- */
+function stopCam() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+$('btnCam').addEventListener('click', async function () {
+  say('');
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('NOCAM');
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    var v = $('cam');
+    v.srcObject = stream; v.hidden = false;
+    await v.play();
+    $('pic').hidden = true; $('btnCam').hidden = true; $('btnRe').hidden = true; $('btnShot').hidden = false;
+  } catch (e) {
+    stopCam();
+    if (e && e.name === 'NotAllowedError') say('您拒絕了鏡頭權限，無法拍照。請允許鏡頭後再試一次。');
+    else if (/Line\//i.test(navigator.userAgent)) say('LINE 內建瀏覽器無法開啟鏡頭。\n請點畫面上的選單（⋯ 或分享圖示），選「用瀏覽器開啟」，改用 Safari / Chrome。');
+    else say('此瀏覽器無法啟動鏡頭。\n請點右上角選單，改用 Safari / Chrome 開啟本頁。');
+  }
+});
+$('btnShot').addEventListener('click', function () {
+  var v = $('cam'), c = $('snap'), w = v.videoWidth, h = v.videoHeight;
+  if (!w || !h) { say('鏡頭尚未就緒，請稍候再按一次', 'warn'); return; }
+  var W = 640, H = Math.round(W * h / w), bar = 46;
+  c.width = W; c.height = H;
+  var g = c.getContext('2d');
+  g.translate(W, 0); g.scale(-1, 1);
+  g.drawImage(v, 0, 0, W, H);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = 'rgba(0,0,0,.65)'; g.fillRect(0, H - bar, W, bar);
+  g.fillStyle = '#fff'; g.textBaseline = 'middle';
+  g.font = 'bold 15px sans-serif';
+  g.fillText((info ? info.name : '') + '　預支薪資申請', 10, H - bar + 14, W - 20);
+  g.font = '14px sans-serif';
+  g.fillText('拍攝時間 ' + nowText(), 10, H - bar + 33, W - 20);
+  photo = c.toDataURL('image/jpeg', 0.75);
+  $('pic').src = photo; $('pic').hidden = false; v.hidden = true;
+  stopCam();
+  $('btnShot').hidden = true; $('btnRe').hidden = false;
+});
+$('btnRe').addEventListener('click', function () { photo = ''; $('btnCam').click(); });
+
+/* ---------- 簽名 ---------- */
+var sg = $('sig'), sctx = null, drawing = false;
+function sigInit() {
+  var r = sg.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  sg.width = Math.round(r.width * dpr); sg.height = Math.round(r.height * dpr);
+  sctx = sg.getContext('2d');
+  sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  sctx.fillStyle = '#fff'; sctx.fillRect(0, 0, r.width, r.height);
+  sctx.lineWidth = 2.5; sctx.lineCap = 'round'; sctx.lineJoin = 'round'; sctx.strokeStyle = '#111';
+  strokes = 0;
+}
+function pos(e) { var r = sg.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+sg.addEventListener('pointerdown', function (e) {
+  drawing = true; sg.setPointerCapture(e.pointerId);
+  var p = pos(e); sctx.beginPath(); sctx.moveTo(p.x, p.y); sctx.lineTo(p.x + 0.1, p.y + 0.1); sctx.stroke(); strokes++;
+});
+sg.addEventListener('pointermove', function (e) {
+  if (!drawing) return;
+  var p = pos(e); sctx.lineTo(p.x, p.y); sctx.stroke(); sctx.beginPath(); sctx.moveTo(p.x, p.y); strokes++;
+});
+['pointerup', 'pointercancel'].forEach(function (n) { sg.addEventListener(n, function () { drawing = false; }); });
+$('btnClear').addEventListener('click', sigInit);
+
+/* ---------- 送出 ---------- */
+$('btnSubmit').addEventListener('click', async function () {
+  var b = this, amt = Number($('fAmt').value), other = $('fOther').value.trim();
+  if (!reason) { say('請選擇事由', 'warn'); return; }
+  if (reason === '其他' && !other) { say('事由選「其他」，請說明事由', 'warn'); return; }
+  if (!(amt > 0) || Math.floor(amt) !== amt) { say('請輸入正確金額（整數）', 'warn'); return; }
+  if (amt > info.remain) { say('本月最多還可申請 ' + money(info.remain) + ' 元', 'warn'); return; }
+  if (!photo) { say('請先拍攝本人照片', 'warn'); return; }
+  if (strokes < 15) { say('請先完成簽名', 'warn'); return; }
+  if (!$('fAgree').checked) { say('請勾選同意於薪資內扣除', 'warn'); return; }
+  if (!confirm('確定送出借支申請？\n金額：新台幣 ' + money(amt) + ' 元\n' + cnText(amt))) return;
+  b.disabled = true; b.textContent = '送出中…'; say('');
+  try {
+    var r = await api({
+      op: 'submit', k: K, reason: reason, reasonOther: other, amount: amt,
+      photo: photo, sign: sg.toDataURL('image/png'), device: navigator.userAgent
+    });
+    if (!r.success) { b.disabled = false; b.textContent = '📨 送出申請'; say(r.message); return; }
+    $('s-form').hidden = true; $('s-done').hidden = false;
+    $('dInfo').textContent = '申請編號：' + r.data.id +
+      '\n金額：新台幣 ' + r.data.amount + ' 元\n（' + r.data.amountText + '）' +
+      '\n扣款：' + r.data.deduct +
+      '\n\n已送主管審核，結果會放在 LINE「我的通知」。\n可關閉此頁面。' +
+      (r.data.noApprover ? '\n\n⚠ 目前沒有可通知的審核主管，請直接聯絡主管。' : '');
+    window.scrollTo(0, 0);
+  } catch (e) {
+    b.disabled = false; b.textContent = '📨 送出申請';
+    say('送出失敗，請確認網路後再按一次：' + e.message);
+  }
+});
+
+init();
+</script>
+</body>
+</html>
