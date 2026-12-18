@@ -116,12 +116,24 @@ async function api(obj) {
   });
   return r.json();
 }
+function posErrText(e) {
+  var ios = false;
+  try { ios = liff.getOS() === 'ios'; } catch (x) { ios = /iPhone|iPad/.test(navigator.userAgent); }
+  var c = e && e.code;
+  if (ios && (c === 1 || c === 2 || c === 3)) {
+    return '手機定位未開啟，或 LINE 沒有定位權限。\n請到：設定 → 隱私權與安全性 → 定位服務（開啟）\n→ 往下找到 LINE → 選「使用App期間」，並開啟「精確位置」\n設定後關閉本頁，再從群組重新開啟打卡連結。';
+  }
+  if (c === 1) return '定位權限被拒絕。\n請到：設定 → 應用程式 → LINE → 權限 → 位置 → 允許，並開啟「使用精確位置」\n設定後關閉本頁再重新開啟。';
+  if (c === 3) return '定位逾時。請確認手機已開啟「位置」，到門口或窗邊後再按「拍照」重試。';
+  if (c === 2) return '目前無法取得位置。請確認手機已開啟「位置」，再按「拍照」重試。';
+  return (e && e.message) || '定位失敗';
+}
 function getPos() {
   return new Promise(function (resolve, reject) {
     if (!navigator.geolocation) { reject(new Error('此裝置不支援定位')); return; }
     navigator.geolocation.getCurrentPosition(
       function (p) { resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy || 0 }); },
-      function (e) { reject(new Error(e.message || '定位失敗')); },
+      function (e) { reject(new Error(posErrText(e))); },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
     );
   });
@@ -319,7 +331,7 @@ async function shoot() {
     $('gpsInfo').textContent = '正在取得定位…';
     try { pos = await getPos(); }
     catch (e) {
-      say('無法取得定位：' + e.message + '\n請開啟手機定位，並允許 LINE 使用位置。');
+      say('無法取得定位：' + e.message);
       $('btnShot').disabled = false; busy = false; return;
     }
   }
@@ -362,7 +374,7 @@ async function onNativeFile() {
   try { pos = await getPos(); }
   catch (e) {
     $('gpsInfo').textContent = '';
-    say('無法取得定位：' + e.message + '\n請開啟手機定位，並允許 LINE 使用位置，再重新拍照。');
+    say('無法取得定位：' + e.message);
     busy = false; return;
   }
   var img;
